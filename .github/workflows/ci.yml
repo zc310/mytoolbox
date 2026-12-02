@@ -1,0 +1,121 @@
+name: CI and Release
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Test and vet
+        env:
+          GOWORK: "off"
+          GOFLAGS: -mod=readonly
+        run: |
+          test -z "$(gofmt -l .)"
+          go mod verify
+          go test -race ./...
+          go vet ./...
+
+  build:
+    if: github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows, darwin]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Build and package
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+          GOWORK: "off"
+          GOFLAGS: -mod=readonly
+          VERSION: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          name="mytoolbox_${VERSION}_${GOOS}_${GOARCH}"
+          mkdir -p "dist/$name"
+          binary="dist/$name/mytoolbox"
+          flags="-s -w -X main.Version=$VERSION"
+          if [[ "$GOOS" == windows ]]; then
+            binary="${binary}.exe"
+            flags="$flags -H=windowsgui"
+          fi
+          go build -trimpath -ldflags "$flags" -o "$binary" .
+          cp README.md LICENSE "dist/$name/"
+          if [[ "$GOOS" == windows ]]; then
+            (cd dist && zip -qr "$name.zip" "$name")
+          else
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Verify assets and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          for arch in amd64 arm64; do
+            for suffix in "linux_${arch}.tar.gz" "windows_${arch}.zip" "darwin_${arch}.tar.gz"; do
+              test -f "dist/mytoolbox_${VERSION}_${suffix}"
+            done
+          done
+          (cd dist && sha256sum ./*.zip ./*.tar.gz > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite published assets."
+            exit 1
+          fi
+          options=(--verify-tag --generate-notes --title "$VERSION")
+          if [[ "$VERSION" == *-* ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$VERSION" "${options[@]}" dist/*
