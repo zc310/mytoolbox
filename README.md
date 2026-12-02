@@ -2,6 +2,8 @@
 
 使用 Go 和 MyGo 原生界面重写的本地桌面工具箱。
 
+![码农工具箱界面截图](https://github.com/zc310/mytoolbox/releases/download/v0.0.1/Screenshot.From.2026-12-02.20-17-23.png)
+
 提供 Base64、URL、Hex、HTML 和 Zlib 编码解码，多种哈希，HTML/CSS/JavaScript 压缩，以及批量 Unix 时间戳转换。编码和哈希支持 UTF-8、带 BOM 的 UTF-16/UTF-32、GBK、GB2312 和 GB18030；GB2312 使用兼容的 GBK 编解码器。
 
 安装 Go 1.27.3 或更新版本后运行：
